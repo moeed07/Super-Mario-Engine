@@ -493,3 +493,236 @@ UpdateMario:
         jmp     near .gs
         mov     ax,MAXFALL
 .gs:    mov     [vy],ax
+
+               ; ---- move X (8.8): fraction first, whole part gets the carry
+                        mov     al,[vx]
+                        add     [mxf],al
+                        mov     al,[vx+1]
+                        cbw
+                        adc     [mx],ax
+                        mov     ax,[camx]               ; invisible left wall / right end
+                        cmp     [mx],ax
+                        jl     short $+5
+                        jmp     near .l1
+                        mov     [mx],ax
+                        mov     byte [mxf],0
+                        mov     word [vx],0
+                .l1:    cmp     word [mx],MARIO_MAXX
+                        jg     short $+5
+                        jmp     near .l2
+                        mov     word [mx],MARIO_MAXX
+                        mov     byte [mxf],0
+                        mov     word [vx],0
+                .l2:    ; ---- wall collision (hit box x = mx+2 .. mx+13)
+                        mov     ax,[vx]
+                        test    ax,ax
+                        jnz     short $+5
+                        jmp     near .xdone
+                        jns     short $+5
+                        jmp     near .xl
+                        mov     ax,[mx]
+                        add     ax,13
+                        push    ax
+                        push word [my]
+                        push word [mh]
+                        push    ds
+                        call    ColSolid
+                        test    ax,ax
+                        jnz     short $+5
+                        jmp     near .xdone
+                        mov     ax,[mx]
+                        add     ax,13
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        sub     ax,14
+                        mov     [mx],ax
+                        mov     byte [mxf],0
+                        mov     word [vx],0
+                        jmp     .xdone
+                .xl:    mov     ax,[mx]
+                        add     ax,2
+                        push    ax
+                        push word [my]
+                        push word [mh]
+                        push    ds
+                        call    ColSolid
+                        test    ax,ax
+                        jnz     short $+5
+                        jmp     near .xdone
+                        mov     ax,[mx]
+                        add     ax,2
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        inc     ax
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        sub     ax,2
+                        mov     [mx],ax
+                        mov     byte [mxf],0
+                        mov     word [vx],0
+                .xdone: ; ---- move Y
+                        mov     al,[vy]
+                        add     [myf],al
+                        mov     al,[vy+1]
+                        cbw
+                        adc     [my],ax
+                        mov     ax,[vy]
+                        test    ax,ax
+                        jns     short $+5
+                        jmp     near .rising
+                        ; falling: look at the pixel row below the feet
+                        mov     byte [onground],0
+                        mov     dx,[my]
+                        add     dx,[mh]
+                        mov     ax,[mx]
+                        add     ax,2
+                        push    ax
+                        push    dx
+                        push    ds
+                        call    SolidAt
+                        test    ax,ax
+                        jz     short $+5
+                        jmp     near .land
+                        mov     ax,[mx]
+                        add     ax,13
+                        push    ax
+                        push    dx
+                        push    ds
+                        call    SolidAt
+                        test    ax,ax
+                        jnz     short $+5
+                        jmp     near .vdone
+                .land:  mov     ax,dx
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        sub     ax,[mh]
+                        mov     [my],ax                 ; stand on top of the tile
+                        mov     byte [myf],0
+                        mov     word [vy],0
+                        mov     byte [onground],1
+                        mov     byte [chain],0          ; landing resets the stomp chain
+                        jmp     .vdone
+                .rising:
+                        mov     byte [onground],0
+                        mov     dx,[my]
+                        mov     si,[mx]
+                        add     si,8                    ; prefer centre block when solid
+                        push    si
+                        push    dx
+                        push    ds
+                        call    SolidAt
+                        test    ax,ax
+                        jz     short $+5
+                        jmp     near .ceiling
+                        mov     si,[mx]
+                        add     si,2                    ; otherwise test both hitbox edges
+                        push    si
+                        push    dx
+                        push    ds
+                        call    SolidAt
+                        test    ax,ax
+                        jz     short $+5
+                        jmp     near .ceiling
+                        add     si,11
+                        push    si
+                        push    dx
+                        push    ds
+                        call    SolidAt
+                        test    ax,ax
+                        jnz     short $+5
+                        jmp     near .vdone
+                .ceiling:
+                        mov     ax,dx
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        shr     ax,1
+                        inc     ax
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        shl     ax,1
+                        mov     [my],ax                 ; just below the tile
+                        mov     byte [myf],0
+                        mov     word [vy],0
+                        push    si                     ; selected solid tile, once per hit
+                        push    dx
+                        push    ds
+                        call    HitBlock
+                .vdone: pop     di
+                        pop     si
+                        pop     bp
+                        pop     bx
+                        pop     dx
+                        pop     cx
+                        pop     ax
+                        pop     ds
+                        ret     2
+
+                ; =====================================================================
+                ;  MODULE 6 : camera (section 5.3 update rule)
+                ; =====================================================================
+                UpdateCamera:
+                        ; Last stack input: context segment. Callee removes it and other inputs.
+                        push    ds
+                        push    bp
+                        mov     bp,sp
+                        mov     ds,[bp+6]
+                        pop     bp
+                        push    ax
+                        push    cx
+                        push    dx
+                        push    bx
+                        push    bp
+                        push    si
+                        push    di
+
+                        push    ax
+                        mov     ax,[mx]
+                        sub     ax,[camx]               ; screen_x
+                        cmp     ax,160
+                        jg     short $+5
+                        jmp     near .left
+                        mov     ax,[mx]
+                        sub     ax,160                  ; new camera
+                        cmp     ax,CAM_MAX
+                        jg     short $+5
+                        jmp     near .ok
+                        mov     ax,CAM_MAX
+                .ok:    cmp     ax,[camx]               ; never move the camera left
+                        jg     short $+5
+                        jmp     near .left
+                        mov     [camx],ax
+                .left:  mov     ax,[camx]
+                        cmp     [mx],ax                 ; left wall
+                        jl     short $+5
+                        jmp     near .r
+                        mov     [mx],ax
+                        mov     byte [mxf],0
+                        mov     word [vx],0
+                .r:     pop     ax
+                        pop     di
+                        pop     si
+                        pop     bp
+                pop     bx
+                pop     dx
+                pop     cx
+                pop     ax
+                pop     ds
+                ret     2
