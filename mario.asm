@@ -750,3 +750,407 @@ DrawSprite:
         pop     bp
         pop     ds
         ret     10
+
+; =====================================================================
+;  Text: BIOS 8x8 ROM font copied into fontbuf
+; =====================================================================
+; DrawChar(x, y, char, colour, scale)                            ret 12
+DrawChar:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    bp
+        mov     bp,sp
+        sub     sp,4
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        push    es
+        mov     es,[fbseg]
+        mov     si,[bp+12]
+        and     si,7Fh
+        shl     si,1
+        shl     si,1
+        shl     si,1
+        add     si,fontbuf
+        mov     word [bp-2],8
+        mov     dx,[bp+14]              ; y
+.rowl:  mov     bl,[si]
+        inc     si
+        mov     ax,[bp+8]
+        mov     [bp-4],ax
+.sy:    mov     di,dx
+        shl     di,1
+        shl     di,1
+        shl     di,1
+        shl     di,1
+        shl     di,1
+        shl     di,1
+        mov     ax,dx
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     di,ax
+        add     di,[bp+16]
+        mov     bh,80h
+        mov     cx,8
+.col:   test    bl,bh
+        jnz     short $+5
+        jmp     near .skp
+        push    cx
+        mov     cx,[bp+8]
+        mov     al,[bp+10]
+        rep     stosb
+        pop     cx
+        jmp     .nc
+.skp:   add     di,[bp+8]
+.nc:    shr     bh,1
+        loop    $+4
+        jmp     short $+5
+        jmp     near .col
+        inc     dx
+        dec     word [bp-4]
+        jz     short $+5
+        jmp     near .sy
+        dec     word [bp-2]
+        jz     short $+5
+        jmp     near .rowl
+        pop     es
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        mov     sp,bp
+        pop     bp
+        pop     ds
+        ret     12
+
+; DrawString(x, y, address, colour, scale)    zero-terminated     ret 12
+DrawString:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    bp
+        mov     bp,sp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     si,[bp+12]
+        mov     bx,[bp+16]
+.l:     mov     al,[si]
+        test    al,al
+        jnz     short $+5
+        jmp     near .e
+        inc     si
+        xor     ah,ah
+        push    bx
+        push word [bp+14]
+        push    ax
+        push word [bp+10]
+        push word [bp+8]
+        push    ds
+        call    DrawChar
+        mov     ax,[bp+8]
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     bx,ax
+        jmp     .l
+.e:     pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     bp
+        pop     ds
+        ret     12
+
+; DrawNum(x, y, lo, hi, digits, colour, scale)    32-bit, zero padded
+;  Converts by repeated division by 10, pushing remainders, then pops
+;  them in reverse order (Module 13).                              ret 16
+DrawNum:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    bp
+        mov     bp,sp
+        sub     sp,4
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     ax,[bp+16]
+        mov     [bp-2],ax               ; lo
+        mov     ax,[bp+14]
+        mov     [bp-4],ax               ; hi
+        mov     cx,[bp+12]
+        mov     bx,10
+.div:   mov     ax,[bp-4]
+        xor     dx,dx
+        div     bx
+        mov     [bp-4],ax
+        mov     ax,[bp-2]
+        div     bx                      ; DX:AX / 10, DX = digit
+        mov     [bp-2],ax
+        push    dx
+        loop    $+4
+        jmp     short $+5
+        jmp     near .div
+        mov     cx,[bp+12]
+        mov     si,[bp+20]
+.pr:    pop     ax
+        add     al,'0'
+        xor     ah,ah
+        push    si
+        push word [bp+18]
+        push    ax
+        push word [bp+10]
+        push word [bp+8]
+        push    ds
+        call    DrawChar
+        mov     ax,[bp+8]
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     si,ax
+        loop    $+4
+        jmp     short $+5
+        jmp     near .pr
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        mov     sp,bp
+        pop     bp
+        pop     ds
+        ret     16
+
+; =====================================================================
+;  MODULE 3 : level map
+; =====================================================================
+; GetTile(px, py) -> AX = tile code.  Above/below the map = sky (0),
+; left/right of the level = solid ground (1).                    ret 6
+GetTile:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    bp
+        mov     bp,sp
+        push    bx
+        push    cx
+        push    dx
+        mov     bx,[bp+8]               ; py
+        mov     ax,[bp+10]               ; px
+        test    bx,bx
+        jns     short $+5
+        jmp     near .sky
+        cmp     bx,192
+        jb     short $+5
+        jmp     near .sky
+        test    ax,ax
+        jns     short $+5
+        jmp     near .wall
+        cmp     ax,LVLW*TILE
+        jb     short $+5
+        jmp     near .wall
+        shr     bx,1
+        shr     bx,1
+        shr     bx,1
+        shr     bx,1                    ; row
+        shr     ax,1
+        shr     ax,1
+        shr     ax,1
+        shr     ax,1                    ; column
+        mov     cx,ax
+        mov     ax,bx
+        mov     bx,LVLW
+        mul     bx                      ; row*60
+        add     ax,cx
+        mov     bx,ax
+        mov     al,[wrkmap+bx]
+        xor     ah,ah
+        jmp     .out
+.sky:   xor     ax,ax
+        jmp     .out
+.wall:  mov     ax,1
+.out:   pop     dx
+        pop     cx
+        pop     bx
+        pop     bp
+        pop     ds
+        ret     6
+
+; DrawTileCode(code, x, y)  : draw one map tile                   ret 8
+DrawTileCode:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    bp
+        mov     bp,sp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     bx,[bp+12]
+        xor     ax,ax
+        mov     al,[tilespr+bx]
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     ax,Sprites
+        mov     dx,2                    ; opaque ...
+        cmp     bx,11
+        jae     short $+5
+        jmp     near .go
+        cmp     bx,13
+        jbe     short $+5
+        jmp     near .go
+        xor     dx,dx                   ; ... except coin and flag pole
+.go:    push word [bp+10]
+        push word [bp+8]
+        push    ax
+        push    dx
+        push    ds
+        call    DrawSprite
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     bp
+        pop     ds
+        ret     8
+
+; DrawTiles : visible 20 columns + 1 partial, starting at camera_x/16
+;             with a pixel offset of camera_x mod 16 (Module 6).
+DrawTiles:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    bp
+        mov     bp,sp
+        sub     sp,4
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     ax,[camx]
+        mov     dx,ax
+        shr     ax,1
+        shr     ax,1
+        shr     ax,1
+        shr     ax,1
+        and     dx,15
+        mov     [bp-2],ax               ; first column
+        mov     [bp-4],dx               ; pixel offset
+        xor     bx,bx
+.col:   mov     ax,[bp-2]
+        add     ax,bx
+        cmp     ax,LVLW
+        jl     short $+5
+        jmp     near .done
+        mov     si,wrkmap+LVLW          ; row 1 (row 0 is the HUD)
+        add     si,ax
+        mov     di,bx
+        shl     di,1
+        shl     di,1
+        shl     di,1
+        shl     di,1
+        sub     di,[bp-4]               ; screen x of this column
+        mov     cx,1
+.row:   mov     al,[si]
+        test    al,al
+        jnz     short $+5
+        jmp     near .nxt
+        xor     ah,ah
+        push    ax
+        push    di
+        mov     ax,cx
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        push    ax
+        push    ds
+        call    DrawTileCode
+.nxt:   add     si,LVLW
+        inc     cx
+        cmp     cx,LVLH
+        jae     short $+5
+        jmp     near .row
+        inc     bx
+        cmp     bx,21
+        jae     short $+5
+        jmp     near .col
+.done:  pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        mov     sp,bp
+        pop     bp
+        pop     ds
+        ret     2
