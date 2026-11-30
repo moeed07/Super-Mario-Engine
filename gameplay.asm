@@ -1390,3 +1390,242 @@ DrawPauseBox:
         pop     ax
         pop     ds
         ret     2
+; =====================================================================
+;  MODULES 14 / 15 : state machine, death and win sequences
+; =====================================================================
+GoTitle:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     byte [state],ST_TITLE
+        mov     byte [menusel],0
+        push    ds
+        call    ClearHits
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+; ResetLevel : restore map + enemies from the originals, Mario to the
+; start, camera 0, clock 300.  Score/coins/lives are kept.
+ResetLevel:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     si,orgmap
+        mov     di,wrkmap
+        mov     cx,LVLW*LVLH/2
+        rep     movsw
+        mov     si,entinit
+        mov     di,ents
+        mov     cx,ENTN*ESIZE/2
+        rep     movsw
+        mov     word [mx],32
+        mov     byte [mxf],0
+        mov     word [my],144
+        mov     byte [myf],0
+        mov     word [vx],0
+        mov     word [vy],0
+        mov     byte [face],0
+        mov     byte [onground],0
+        mov     byte [form],0
+        mov     byte [hp],1
+        mov     word [mh],16
+        mov     word [invuln],0
+        mov     byte [chain],0
+        mov     byte [jlatch],0
+        mov     byte [growpending],0
+        mov     byte [lastdir],0
+        mov     byte [deathreq],0
+        mov     byte [flagfound],0
+        mov     byte [mhide],0
+        mov     word [camx],0
+        mov     word [timeleft],300
+        mov     byte [secacc],0
+        push    ds
+        call    ClearHits
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+; NewGame : everything back to the beginning
+NewGame:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     word [score],0
+        mov     word [score+2],0
+        mov     word [coins],0
+        mov     word [lives],3
+        push    ds
+        call    ResetLevel
+        mov     byte [state],ST_PLAY
+        push    ds
+        call    ClearHits
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+; StartDeath(kind) : kind 1 = hop up first (enemy / clock), 0 = pit  ret 4
+StartDeath:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    bp
+        mov     bp,sp
+        mov     byte [state],ST_DYING
+        mov     word [dtimer],0
+        mov     word [vx],0
+        mov     word [vy],0
+        mov     word [invuln],0
+        mov     byte [onground],0
+        mov     byte [myf],0
+        cmp     word [bp+8],0
+        jne     short $+5
+        jmp     near .pit
+        mov     word [vy],DEATHV
+.pit:   pop     bp
+        pop     ds
+        ret     4
+; StartWin : flag pole touched - score by height, snap to the pole
+StartWin:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     ax,[my]
+        add     ax,[mh]
+        dec     ax
+        shr     ax,1
+        shr     ax,1
+        shr     ax,1
+        shr     ax,1                    ; map row of Mario's feet
+        cmp     ax,11
+        ja     short $+5
+        jmp     near .ok
+        mov     ax,11
+.ok:    mov     bx,ax
+        shl     bx,1
+        push word [flagpts+bx]
+        push    ds
+        call    AddScore
+        mov     byte [state],ST_WIN
+        mov     byte [wphase],0
+        mov     word [wtimer],0
+        mov     ax,[flagcol]
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        sub     ax,12
+        mov     [mx],ax
+        mov     byte [mxf],0
+        mov     word [vx],0
+        mov     word [vy],0
+        mov     byte [onground],1
+        mov     word [invuln],0
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+; LevelDone : add time bonus (time x 50) and enter LEVEL COMPLETE
+LevelDone:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     ax,[score]
+        mov     [prescore],ax
+        mov     ax,[score+2]
+        mov     [prescore+2],ax
+        mov     ax,[timeleft]
+        mov     dx,50
+        mul     dx
+        mov     [bonus],ax
+        push    ax
+        push    ds
+        call    AddScore
+        mov     byte [state],ST_DONE
+        push    ds
+        call    ClearHits
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
