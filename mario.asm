@@ -1,23 +1,3 @@
-; OWNER: 25F-0037 - graphics, video memory, sprites, map drawing and build.
-; Build THIS file: nasm -f bin mario.asm -o MARIO.COM
-; Shared constants/macros/data live here. Coordinate shared-data edits as a team.
-; player.asm and gameplay.asm are included below, not assembled separately.
-
-; =====================================================================
-;  SUPER MARIO ENGINE  -  EL2003 COAL Semester Project
-;  Target : MARIO.COM  (NASM -f bin, 16-bit real mode, ORG 100h)
-;  Video  : VGA mode 13h (320x200x256), off-screen frame buffer
-;  Build  : nasm -f bin mario.asm -o MARIO.COM        (see build.bat)
-;
-;  CONVENTIONS
-;   * Procedures take their inputs on the STACK (pushed left to right,
-;     followed by a context-segment word; callee removes all with RET n) and preserve every register they
-;     do not return (results come back in AX).
-;   * DS = ES = CS everywhere except inside drawing routines, which
-;     load ES with the frame-buffer segment and restore it.
-;   * Positions use an extended whole word + fraction byte (16.8):
-;     this spans 960 world pixels; velocity is a signed 8.8 word.
-;
 ;  MODULE MAP (see manual section 6)
 ;   1 skeleton   : start / Shutdown            2 video : SetPalette, PutPixel, FillRect
 ;   3 map        : GetTile, DrawTiles, ResetLevel   4 sprites : DrawSprite
@@ -1152,5 +1132,316 @@ DrawTiles:
         pop     ax
         mov     sp,bp
         pop     bp
+        pop     ds
+        ret     2
+
+; =====================================================================
+;  Rendering of the playing field
+; =====================================================================
+; DrawEnts : every visible entity (-16 < screen_x < 320)
+DrawEnts:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     bx,ents
+        mov     cx,ENTN
+.l:     mov     al,[bx+E_TYPE]
+        test    al,al
+        jnz     short $+5
+        jmp     near .n
+        cmp     byte [bx+E_STATE],ES_WAIT
+        jne     short $+5
+        jmp     near .n
+        mov     dx,[bx+E_X]
+        sub     dx,[camx]
+        cmp     dx,-15
+        jge     short $+5
+        jmp     near .n
+        cmp     dx,SCRW
+        jl     short $+5
+        jmp     near .n
+        xor     di,di
+        cmp     al,ET_GOOMBA
+        je     short $+5
+        jmp     near .k
+        mov     si,7
+        cmp     byte [bx+E_STATE],ES_FLAT
+        je     short $+5
+        jmp     near .gw
+        mov     si,8
+        jmp     .draw
+.gw:    test    word [framecnt],8       ; walking animation = mirror
+        jnz     short $+5
+        jmp     near .draw
+        mov     di,1
+        jmp     .draw
+.k:     cmp     al,ET_KOOPA
+        je     short $+5
+        jmp     near .m
+        mov     si,9
+        cmp     byte [bx+E_STATE],ES_WALK
+        je     short $+5
+        jmp     near .shell
+        cmp     byte [bx+E_DIR],0
+        je     short $+5
+        jmp     near .draw
+        mov     di,1
+        jmp     .draw
+.shell: mov     si,10
+        jmp     .draw
+.m:     cmp     al,ET_MUSH
+        je     short $+5
+        jmp     near .p
+        mov     si,11
+        jmp     .draw
+.p:     mov     si,12
+.draw:  mov     ax,si
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     ax,Sprites
+        push    dx
+        push word [bx+E_Y]
+        push    ax
+        push    di
+        push    ds
+        call    DrawSprite
+.n:     add     bx,ESIZE
+        dec     cx
+        jz     short $+5
+        jmp     near .l
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+; DrawMario : pose by state, mirrored when facing left, blinks while
+;             invulnerable (drawn on alternate frames only).
+DrawMario:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        cmp     byte [mhide],0
+        je     short $+5
+        jmp     near .done
+        cmp     word [invuln],0
+        jne     short $+5
+        jmp     near .vis
+        test    word [framecnt],1
+        jnz     short $+5
+        jmp     near .done
+.vis:   mov     bx,2                    ; jump pose
+        cmp     byte [onground],0
+        jne     short $+5
+        jmp     near .pose
+        xor     bx,bx                   ; stand
+        mov     ax,[vx]
+        test    ax,ax
+        js     short $+5
+        jmp     near .a
+        neg     ax
+.a:     cmp     ax,20h
+        jae     short $+5
+        jmp     near .pose
+        test    word [framecnt],4       ; run / stand alternate = walk cycle
+        jnz     short $+5
+        jmp     near .pose
+        mov     bx,1
+.pose:  mov     dx,[mx]
+        sub     dx,[camx]
+        xor     di,di
+        cmp     byte [face],0
+        jne     short $+5
+        jmp     near .nf
+        mov     di,1
+.nf:    cmp     word [mh],32
+        jne     short $+5
+        jmp     near .super
+        mov     ax,bx
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     ax,Sprites
+        push    dx
+        push word [my]
+        push    ax
+        push    di
+        push    ds
+        call    DrawSprite
+        jmp     .done
+.super: push    dx
+        push word [my]
+        PUSHI   Sprites+3*256
+        push    di
+        push    ds
+        call    DrawSprite
+        mov     ax,bx
+        add     ax,4
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     ax,Sprites
+        mov     cx,[my]
+        add     cx,16
+        push    dx
+        push    cx
+        push    ax
+        push    di
+        push    ds
+        call    DrawSprite
+.done:  pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+; DrawWorld : steps 9 of the frame order (clear, tiles, items, hero, HUD)
+DrawWorld:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        push    ds
+        call    ClearFB
+        push    ds
+        call    DrawTiles
+        push    ds
+        call    DrawEnts
+        push    ds
+        call    DrawMario
+        push    ds
+        call    DrawHUD
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+; =====================================================================
+;  Screens
+; =====================================================================
+DrawColorTest:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+                          ; Module 2 test (hold T on the title)
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        FILL    0,0,320,200,0
+        xor     si,si
+.c:     mov     ax,si
+        xor     dx,dx
+        mov     bx,6
+        div     bx                      ; AX = row, DX = column
+        mov     bx,dx
+        mov     di,ax
+        mov     ax,bx
+        mov     dx,50
+        mul     dx
+        add     ax,12
+        push    ax
+        mov     ax,di
+        mov     dx,50
+        mul     dx
+        add     ax,20
+        push    ax
+        PUSHI   40
+        PUSHI   40
+        push    si
+        push    ds
+        call    FillRect
+        inc     si
+        cmp     si,PALN
+        jae     short $+5
+        jmp     near .c
+        xor     bx,bx
+.px:    push    bx                      ; PutPixel gradient strip
+        PUSHI   190
+        mov     ax,bx
+        and     ax,15
+        inc     ax
+        push    ax
+        push    ds
+        call    PutPixel
+        inc     bx
+        cmp     bx,SCRW
+        jae     short $+5
+        jmp     near .px
+        TEXT    80,172,s_colors,10,1
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
         pop     ds
         ret     2
