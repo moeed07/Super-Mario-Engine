@@ -1,13 +1,3 @@
-;  MODULE MAP (see manual section 6)
-;   1 skeleton   : start / Shutdown            2 video : SetPalette, PutPixel, FillRect
-;   3 map        : GetTile, DrawTiles, ResetLevel   4 sprites : DrawSprite
-;   5 frame buf  : ClearFB, Present            6 camera : UpdateCamera
-;   7 keyboard   : KbdISR                      8 timer  : TimerISR, WaitTick
-;   9 physics    : UpdateMario                10 collision : ColSolid, RectOverlap
-;  11 enemies    : UpdateEnts, EntStep        12 blocks : HitBlock, Spawn, TileEffects
-;  13 HUD/score  : AddScore, DrawNum, DrawHUD 14 states : St* handlers + statetab
-;  15 win/lose   : StartDeath, StartWin, NewGame, Shutdown
-; =====================================================================
         cpu     8086
         bits    16
         org     100h
@@ -1445,3 +1435,615 @@ DrawColorTest:
         pop     ax
         pop     ds
         ret     2
+
+; Assemble all three sources into one COM program.
+%include "player.asm"
+%include "gameplay.asm"
+
+; =====================================================================
+;  DATA
+; =====================================================================
+statetab dw StTitle,StPlaying,StPaused,StDying,StLifeLost,StWin,StDone,StOver,StNone
+
+sprchars db ".SrkbdgGyowtuBaRNl"                  ; letter -> palette index
+mapchars db ".GBQMEabcdSoFTKD"                    ; letter -> tile code
+; tile code -> sprite index
+tilespr  db 0,13,14,15,15,16,18,19,20,21,17,12,22,23,24,25
+
+; 6-bit RGB palette
+palette:
+        db  0, 0, 0        ;  0 black / transparent
+        db 20,38,63        ;  1 sky
+        db 58, 6, 6        ;  2 red
+        db 63,46,28        ;  3 skin
+        db 36,20, 6        ;  4 brown
+        db 16, 8, 2        ;  5 dark brown
+        db  8,44, 8        ;  6 green
+        db  2,24, 4        ;  7 dark green
+        db 63,56, 6        ;  8 yellow
+        db 63,36, 8        ;  9 orange
+        db 63,63,63        ; 10 white
+        db 52,40,22        ; 11 tan
+        db  8,12,56        ; 12 blue
+        db 50,16, 6        ; 13 brick
+        db 38,38,38        ; 14 grey
+        db 34, 8, 4        ; 15 dark red
+        db  3, 3,20        ; 16 navy
+        db 28,56,28        ; 17 light green
+
+stomptab dw 100,200,400,500,800,1000,2000,4000,5000,8000
+; flag points by map row of Mario's feet (rows 0..11)
+flagpts  dw 5000,5000,5000,5000,2000,800,400,400,100,100,100,100
+
+; strings
+s_score   db "SCORE",0
+s_coins   db "COINS",0
+s_world   db "WORLD",0
+s_time    db "TIME",0
+s_lives   db "LIVES",0
+s_health  db "HEALTH",0
+s_11      db "1-1",0
+s_x       db "x",0
+s_world11 db "WORLD 1-1",0
+s_liveslft db "LIVES LEFT",0
+s_title1  db "SUPER MARIO",0
+s_title2  db "E N G I N E",0
+s_start   db "START GAME",0
+s_exit    db "EXIT",0
+s_cursor  db ">",0
+s_hint    db "ARROWS MOVE  SHIFT RUN  SPACE JUMP",0
+s_team    db "25F-0037 | 25F-0030 | 25F-0051",0
+s_over    db "GAME OVER",0
+s_final   db "FINAL SCORE:",0
+s_coinsc  db "COINS:",0
+s_timec   db "TIME:",0
+s_pressT  db "Press ENTER for the title",0
+s_lvl     db "LEVEL COMPLETE!",0
+s_tl      db "TIME LEFT",0
+s_tb      db "TIME BONUS",0
+s_fs      db "FINAL SCORE",0
+s_cont    db "Press ENTER to continue",0
+s_paused  db "PAUSED",0
+s_resume  db "Press P to resume",0
+s_x50     db "x 50 =",0
+s_plus    db "+",0
+s_colors  db "COLOUR TEST (hold T)",0
+s_memfail db "Not enough memory.",13,10,"$"
+
+; ---- enemy start table : type, state, x, y, vy, dir, xf, timer, yf, pad
+%macro ENT 3                            ; type, column, row-top-y
+        db      %1, ES_WAIT
+        dw      (%2)*16, %3, 0
+        db      0, 0
+        dw      0
+        db      0
+        db      0,0,0
+%endmacro
+entinit:
+        ENT     ET_GOOMBA,14,144
+        ENT     ET_GOOMBA,21,144
+        ENT     ET_GOOMBA,23,144
+        ENT     ET_GOOMBA,29,144
+        ENT     ET_GOOMBA,47,144
+        ENT     ET_KOOPA,32,144
+        ENT     ET_KOOPA,45,144
+        times   ENTN*ESIZE-7*ESIZE db 0
+
+; ---- level map : letters are converted to tile codes at start-up
+;   . sky  G ground  B brick  Q ?-coin  M ?-mushroom  E empty
+;   a b pipe top L/R   c d pipe body L/R   S stair  o coin
+;   F pole  T pole top  K castle wall  D castle door
+orgmap:
+        db "............................................................"      ; row 0
+        db "............................................................"      ; row 1
+        db "........................................................T..."      ; row 2
+        db "........................................................F..."      ; row 3
+        db "........................................................F..."      ; row 4
+        db "........................................................F..."      ; row 5
+        db ".....Q....BMBBB.....ooo......BBBQ.....M........Q....S...F..."      ; row 6: clear takeoff at column 33, clear pit landing at 28
+        db "....................SSS..ooo......ab.....oo........SS...F..."      ; row 7
+        db "..................ab..............cd........oo....SSS...F.KK"      ; row 8
+        db "..................cd..............cd.............SSSS...S.DK"      ; row 9
+        db "GGGGGGGGGGGGGGGGGGGGGGGGG...GGGGGGGGGGGGG..GGGGGGGGGGGGGGGGG"      ; row 10
+        db "GGGGGGGGGGGGGGGGGGGGGGGGG...GGGGGGGGGGGGG..GGGGGGGGGGGGGGGGG"      ; row 11
+
+; ---- sprites : 16 rows of 16 letters each, converted at start-up
+;   0 stand 1 run 2 jump | 3 super top 4-6 super legs stand/run/jump
+;   7 goomba 8 flat 9 koopa 10 shell 11 mushroom 12 coin
+;   13 ground 14 brick 15 ? 16 empty 17 stair 18-21 pipe 22 pole 23 pole top
+;   24 castle 25 door
+Sprites:
+; sprite 0 : mario_stand
+        db "....rrrrrr......"
+        db "...rrrrrrrrr...."
+        db "...bbbkkbk......"
+        db "..bkbkkkbkkk...."
+        db "..bkbbkkkbkkk..."
+        db "..bbkkkkbbbb...."
+        db "....kkkkkkk....."
+        db "...rrruurrr....."
+        db "..rrrruuuurrrr.."
+        db ".rrrruuuuuurrrr."
+        db ".kkruyuuuuyurkk."
+        db ".kkkuuuuuuuukkk."
+        db "..kkuuuuuuuukk.."
+        db "....uuu..uuu...."
+        db "...bbbb..bbbb..."
+        db "..bbbbb..bbbbb.."
+; sprite 1 : mario_run
+        db "....rrrrrr......"
+        db "...rrrrrrrrr...."
+        db "...bbbkkbk......"
+        db "..bkbkkkbkkk...."
+        db "..bkbbkkkbkkk..."
+        db "..bbkkkkbbbb...."
+        db "....kkkkkkk....."
+        db "...rrruurrr....."
+        db "..rrrruuuurrrr.."
+        db ".rrrruuuuuurrrr."
+        db ".kkruyuuuuyurkk."
+        db ".kkkuuuuuuuukkk."
+        db "..kkuuuuuuuukk.."
+        db "...uuuu..uuu...."
+        db "..bbbb....bbb..."
+        db "bbbb........bbbb"
+; sprite 2 : mario_jump
+        db "....rrrrrr..kk.."
+        db "...rrrrrrrrr.kkk"
+        db "...bbbkkbk..rrr."
+        db "..bkbkkkbkkk.rr."
+        db "..bkbbkkkbkkkrr."
+        db "..bbkkkkbbbbrr.."
+        db "....kkkkkkkrr..."
+        db "..rrrruurrrr...."
+        db ".rrrrruuuurrrr.."
+        db ".rrrruuuuuurrrr."
+        db "..rruyuuuuyurr.."
+        db "...kuuuuuuuuk..."
+        db "...uuuuuuuuuu..."
+        db "..uuuu....uuuu.."
+        db ".bbbb......bbbb."
+        db ".bbbbb....bbbbb."
+; sprite 3 : super_top
+        db "....rrrrrr......"
+        db "...rrrrrrrrr...."
+        db "...bbbkkbk......"
+        db "..bkbkkkbkkk...."
+        db "..bkbbkkkbkkk..."
+        db "..bbkkkkbbbb...."
+        db "....kkkkkkk....."
+        db "...rrruurrr....."
+        db "..rrrruuuurrrr.."
+        db ".rrrruuuuuurrrr."
+        db ".kkrruuuuuurrkk."
+        db ".kkkuuyuuyuukkk."
+        db ".kkkuuuuuuuukkk."
+        db "..kkuuuuuuuukk.."
+        db "...uuuuuuuuuu..."
+        db "...uuuuuuuuuu..."
+; sprite 4 : super_bot_stand
+        db "...uuuuuuuuuu..."
+        db "...uuuuuuuuuu..."
+        db "...uuuuuuuuuu..."
+        db "...uuuu..uuuu..."
+        db "...uuuu..uuuu..."
+        db "...uuuu..uuuu..."
+        db "...uuuu..uuuu..."
+        db "...uuuu..uuuu..."
+        db "...uuuu..uuuu..."
+        db "...uuuu..uuuu..."
+        db "...uuuu..uuuu..."
+        db "...bbbb..bbbb..."
+        db "..bbbbb..bbbbb.."
+        db "..bbbbb..bbbbb.."
+        db ".bbbbbb..bbbbbb."
+        db ".bbbbbb..bbbbbb."
+; sprite 5 : super_bot_run
+        db "...uuuuuuuuuu..."
+        db "...uuuuuuuuuu..."
+        db "...uuuuuuuuuu..."
+        db "..uuuu....uuuu.."
+        db ".uuuu......uuuu."
+        db ".uuuu......uuuu."
+        db ".uuu........uuu."
+        db ".uuu........uuu."
+        db ".uuu........uuu."
+        db ".uuu........uuu."
+        db ".bbb........bbb."
+        db ".bbb........bbb."
+        db ".bbb........bbb."
+        db ".bbbb......bbbb."
+        db "bbbbb......bbbbb"
+        db "bbbbb......bbbbb"
+; sprite 6 : super_bot_jump
+        db "...uuuuuuuuuu..."
+        db "...uuuuuuuuuu..."
+        db "...uuuuuuuuuu..."
+        db "..uuuuu..uuuuu.."
+        db ".uuuuu....uuuuu."
+        db ".uuuu......uuuu."
+        db ".uuuu......uuuu."
+        db ".uuuu......uuuu."
+        db ".uuuu......uuuu."
+        db ".bbbb......bbbb."
+        db ".bbbb......bbbb."
+        db "bbbbb......bbbbb"
+        db "bbbbb......bbbbb"
+        db "bbbb........bbbb"
+        db "bbbb........bbbb"
+        db "bbb..........bbb"
+; sprite 7 : goomba
+        db "................"
+        db "......bbbb......"
+        db "....bbbbbbbb...."
+        db "...bbbbbbbbbb..."
+        db "..bbbbbbbbbbbb.."
+        db "..bbwwbbbbwwbb.."
+        db ".bbwdwbbbbwdwbb."
+        db ".bbwdwbbbbwdwbb."
+        db ".bbbbbbbbbbbbbb."
+        db ".bbbbbbbbbbbbbb."
+        db "..bbbbwwwwbbbb.."
+        db "....bwwwwwwb...."
+        db "....wwwwwwww...."
+        db "...dddd..dddd..."
+        db "..ddddd..ddddd.."
+        db "..ddddd..ddddd.."
+; sprite 8 : goomba_flat
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "...bbbbbbbbbb..."
+        db "..bbwdbbbbdwbb.."
+        db ".bbbbbbbbbbbbbb."
+        db ".bbbbwwwwwwbbbb."
+        db "..dddd....dddd.."
+        db "..dddd....dddd.."
+; sprite 9 : koopa
+        db "....yyyy........"
+        db "...yyyyyy......."
+        db "...ywyyyy......."
+        db "...yyyyyy......."
+        db "....yyyy.gggg..."
+        db "....yyyygggggg.."
+        db "...yyyyggGggGg.."
+        db "...yyyggGggGgg.."
+        db "....yyggGggGgg.."
+        db "....yyggggggg..."
+        db ".....gggGGggg..."
+        db ".....ggggggg...."
+        db "....yyyyyyyy...."
+        db "....yyyyyyyy...."
+        db "...bbbb..bbbb..."
+        db "..bbbbb..bbbbb.."
+; sprite 10 : shell
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "................"
+        db "....gggggggg...."
+        db "..gggGgggGgggg.."
+        db ".ggGgggGgggGggg."
+        db ".gggggggggggggg."
+        db ".ggGgggGgggGggg."
+        db "..wwwwwwwwwwww.."
+        db "..wwwwwwwwwwww.."
+        db "...wwwwwwwwww..."
+; sprite 11 : mushroom
+        db "....rrrrrrrr...."
+        db "..rrwwwwwwrrrr.."
+        db ".rrrwwwwwwrrrrr."
+        db "rrwwwrrrrrwwwrrr"
+        db "rrwwwrrrrrwwwrrr"
+        db "rrrrrrrrrrrrrrrr"
+        db "rrrrrrrrrrrrrrrr"
+        db ".rrrrrrrrrrrrrr."
+        db "....kkkkkkkk...."
+        db "....kdkkkkdk...."
+        db "....kdkkkkdk...."
+        db "....kkkkkkkk...."
+        db "....kkkkkkkk...."
+        db ".....kkkkkk....."
+        db ".....kkkkkk....."
+        db "......kkkk......"
+; sprite 12 : coin
+        db "................"
+        db "......yyyy......"
+        db ".....yyyyyy....."
+        db ".....yyoyyy....."
+        db "....yyyoyyyy...."
+        db "....yyyoyyyy...."
+        db "....yyyoyyyy...."
+        db "....yyyoyyyy...."
+        db "....yyyoyyyy...."
+        db "....yyyoyyyy...."
+        db "....yyyoyyyy...."
+        db ".....yyoyyy....."
+        db ".....yyyyyy....."
+        db "......yyyy......"
+        db "................"
+        db "................"
+; sprite 13 : ground
+        db "llllllllllllllll"
+        db "gggggggggggggggg"
+        db "GGGGGGGGGGGGGGGG"
+        db "bbbbbbbbbbbbbbbb"
+        db "bbdbbbbbbbbbdbbb"
+        db "bbbbbbbbbbbbbbbb"
+        db "bbbbbbdbbbbbbbbb"
+        db "bdbbbbbbbbbbbdbb"
+        db "bbbbbbbbbbdbbbbb"
+        db "bbbbbbbbbbbbbbbb"
+        db "bbdbbbbbbbbbdbbb"
+        db "bbbbbbbbbbbbbbbb"
+        db "bbbbbbdbbbbbbbbb"
+        db "bdbbbbbbbbbbbdbb"
+        db "bbbbbbbbbbdbbbbb"
+        db "bbbbbbbbbbbbbbbb"
+; sprite 14 : brick
+        db "dddddddddddddddd"
+        db "BBBBBBBdBBBBBBBd"
+        db "BBBBBBBdBBBBBBBd"
+        db "BBBBBBBdBBBBBBBd"
+        db "dddddddddddddddd"
+        db "BBBdBBBBBBBdBBBB"
+        db "BBBdBBBBBBBdBBBB"
+        db "BBBdBBBBBBBdBBBB"
+        db "dddddddddddddddd"
+        db "BBBBBBBdBBBBBBBd"
+        db "BBBBBBBdBBBBBBBd"
+        db "BBBBBBBdBBBBBBBd"
+        db "dddddddddddddddd"
+        db "BBBdBBBBBBBdBBBB"
+        db "BBBdBBBBBBBdBBBB"
+        db "BBBdBBBBBBBdBBBB"
+; sprite 15 : qblock
+        db "dddddddddddddddd"
+        db "dooooooooooooood"
+        db "doyooooooooooyod"
+        db "dooooooooooooood"
+        db "doooooddddoooood"
+        db "dooooddooddooood"
+        db "dooooddooddooood"
+        db "doooooooddoooood"
+        db "dooooooddooooood"
+        db "dooooooddooooood"
+        db "dooooooooooooood"
+        db "dooooooddooooood"
+        db "dooooooooooooood"
+        db "doyooooooooooyod"
+        db "dooooooooooooood"
+        db "dddddddddddddddd"
+; sprite 16 : empty
+        db "dddddddddddddddd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbdbbbbbbbbbbdbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dbdbbbbbbbbbbdbd"
+        db "dbbbbbbbbbbbbbbd"
+        db "dddddddddddddddd"
+; sprite 17 : stair
+        db "dddddddddddddddd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dttttttttttttttd"
+        db "dddddddddddddddd"
+; sprite 18 : pipe_tl
+        db "GGGGGGGGGGGGGGGG"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "Glllgggggggggggg"
+        db "GGGGGGGGGGGGGGGG"
+; sprite 19 : pipe_tr
+        db "GGGGGGGGGGGGGGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "gggggggggggggGGG"
+        db "GGGGGGGGGGGGGGGG"
+; sprite 20 : pipe_bl
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+        db "SGGlllgggggggggg"
+; sprite 21 : pipe_br
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+        db "gggggggggggggGGS"
+; sprite 22 : pole
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+; sprite 23 : pole_top
+        db "......llll......"
+        db "......llll......"
+        db ".......gg......."
+        db "......wgg......."
+        db ".....wwgg......."
+        db "....wwwgg......."
+        db "...wwwwgg......."
+        db "....wwwgg......."
+        db ".....wwgg......."
+        db "......wgg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+        db ".......gg......."
+; sprite 24 : castle
+        db "RRRRRRRdRRRRRRRd"
+        db "RRRRRRRdRRRRRRRd"
+        db "RRRRRRRdRRRRRRRd"
+        db "dddddddddddddddd"
+        db "RRRdRRRRRRRdRRRR"
+        db "RRRdRRRRRRRdRRRR"
+        db "RRRdRRRRRRRdRRRR"
+        db "dddddddddddddddd"
+        db "RRRRRRRdRRRRRRRd"
+        db "RRRRRRRdRRRRRRRd"
+        db "RRRRRRRdRRRRRRRd"
+        db "dddddddddddddddd"
+        db "RRRdRRRRRRRdRRRR"
+        db "RRRdRRRRRRRdRRRR"
+        db "RRRdRRRRRRRdRRRR"
+        db "dddddddddddddddd"
+; sprite 25 : door
+        db "RRRRRRRRRRRRRRRR"
+        db "RRRRR......RRRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+        db "RRRR........RRRR"
+
+; ---- variables (no initial values needed beyond the ones shown)
+fbseg    dw 0
+old08    dd 0
+old09    dd 0
+ticks    dw 0
+lasttick dw 0
+acc      dw 0
+e0flag   db 0
+state    db 0
+menusel  db 0
+framecnt dw 0
+; hero
+mx       dw 32
+mxf      db 0
+my       dw 144
+myf      db 0
+vx       dw 0
+vy       dw 0
+mh       dw 16
+face     db 0
+onground db 0
+form     db 0
+hp       db 1
+invuln   dw 0
+chain    db 0
+jlatch   db 0
+growpending db 0
+lastdir  db 0
+pfeet    dw 0
+deathreq db 0
+flagfound db 0
+flagcol  dw 0
+mhide    db 0
+camx     dw 0
+; game
+score    dd 0
+prescore dd 0
+bonus    dw 0
+coins    dw 0
+lives    dw 3
+timeleft dw 300
+secacc   db 0
+dtimer   dw 0
+stimer   dw 0
+wtimer   dw 0
+wphase   db 0
+keys     times 128 db 0
+hits     times 128 db 0
+fontbuf  times 1024 db 0
+wrkmap   times LVLW*LVLH db 0
+ents     times ENTN*ESIZE db 0
