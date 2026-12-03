@@ -1629,3 +1629,565 @@ LevelDone:
         pop     ax
         pop     ds
         ret     2
+
+; ---- state handlers (one frame each) --------------------------------
+StTitle:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        IFHIT   K_UP,.toggle
+        IFHIT   K_DOWN,.toggle
+        IFHIT   K_ENTER,.enter
+        IFHIT   K_ESC,.exit
+        jmp     .draw
+.toggle:
+        xor     byte [menusel],1
+        jmp     .draw
+.enter: cmp     byte [menusel],0
+        je     short $+5
+        jmp     near .exit
+        push    ds
+        call    NewGame
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.exit:  mov     byte [state],ST_EXIT
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.draw:
+
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StPlaying:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        IFHIT   K_P,.pause
+        IFHIT   K_ESC,.title
+        inc     word [framecnt]
+        push    ds
+        call    UpdateMario             ; 3
+        push    ds
+        call    UpdateEnts              ; 4
+        push    ds
+        call    ResolveEnts             ; 5
+        push    ds
+        call    TileEffects
+        inc     byte [secacc]           ; 6  clock: one unit per FPS ticks
+        cmp     byte [secacc],FPS
+        jae     short $+5
+        jmp     near .nosec
+        mov     byte [secacc],0
+        cmp     word [timeleft],0
+        jne     short $+5
+        jmp     near .nosec
+        dec     word [timeleft]
+.nosec: cmp     word [invuln],0
+        jne     short $+5
+        jmp     near .noinv
+        dec     word [invuln]
+.noinv: cmp     byte [deathreq],0       ; 7
+        je     short $+5
+        jmp     near .hop
+        cmp     word [my],192           ; pit
+        jl     short $+5
+        jmp     near .pit
+        cmp     word [timeleft],0
+        jne     short $+5
+        jmp     near .hop
+        cmp     byte [flagfound],0
+        je     short $+5
+        jmp     near .win
+        jmp     .cam
+.hop:   PUSHI   1
+        push    ds
+        call    StartDeath
+        jmp     .cam
+.pit:   PUSHI   0
+        push    ds
+        call    StartDeath
+        jmp     .cam
+.win:   push    ds
+        call    StartWin
+.cam:   push    ds
+        call    UpdateCamera            ; 8
+
+
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.pause: mov     byte [state],ST_PAUSE
+        push    ds
+        call    ClearHits
+
+
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.title: push    ds
+        call    GoTitle
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StPaused:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        IFHIT   K_P,.resume
+        IFHIT   K_ESC,.title
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.resume:
+        mov     byte [state],ST_PLAY
+        push    ds
+        call    ClearHits
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.title: push    ds
+        call    GoTitle
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StDying:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        inc     word [dtimer]
+        mov     ax,[vy]
+        add     ax,GRAV
+        cmp     ax,MAXFALL
+        jg     short $+5
+        jmp     near .g
+        mov     ax,MAXFALL
+.g:     mov     [vy],ax
+        mov     al,[vy]
+        add     [myf],al
+        mov     al,[vy+1]
+        cbw
+        adc     [my],ax                 ; fall with gravity, no collisions
+
+
+        cmp     word [dtimer],DEATH_FRAMES
+        jae     short $+5
+        jmp     near .r
+        cmp     word [my],SCRH
+        jge     short $+5
+        jmp     near .r                 ; finish only after falling offscreen
+        dec     word [lives]
+        jnz     short $+5
+        jmp     near .over
+        mov     byte [state],ST_LIFE
+        mov     word [stimer],0
+        push    ds
+        call    ClearHits
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.over:  mov     byte [state],ST_OVER
+        push    ds
+        call    ClearHits
+.r:     pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StLifeLost:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        inc     word [stimer]
+
+
+        cmp     word [stimer],LIFELOST_FRAMES
+        jae     short $+5
+        jmp     near .r
+        push    ds
+        call    ResetLevel
+        mov     byte [state],ST_PLAY
+.r:     pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StWin:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        inc     word [framecnt]
+        inc     word [wtimer]
+        cmp     byte [wphase],0
+        je     short $+5
+        jmp     near .walk
+        mov     ax,[my]                 ; slide down the pole ~3 px / frame
+        add     ax,3
+        mov     [my],ax
+        add     ax,[mh]
+        cmp     ax,144
+        jge     short $+5
+        jmp     near .draw
+        mov     ax,144
+        sub     ax,[mh]
+        mov     [my],ax
+        mov     byte [wphase],1
+        mov     word [wtimer],0
+        jmp     .draw
+.walk:  cmp     byte [wphase],1
+        je     short $+5
+        jmp     near .wait
+        add     word [mx],2             ; walk towards the castle
+        mov     word [vx],0180h
+        mov     ax,[flagcol]
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        shl     ax,1
+        add     ax,16
+        cmp     [mx],ax
+        jge     short $+5
+        jmp     near .still
+        mov     ax,160
+        sub     ax,[mh]
+        mov     [my],ax
+.still: cmp     word [mx],930
+        jae     short $+5
+        jmp     near .draw
+        mov     byte [mhide],1          ; enters the castle
+        mov     byte [wphase],2
+        mov     word [wtimer],0
+        jmp     .draw
+.wait:  cmp     word [wtimer],30
+        jae     short $+5
+        jmp     near .draw
+        push    ds
+        call    LevelDone
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.draw:
+
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StDone:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        IFHIT   K_ENTER,.go
+
+
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.go:    push    ds
+        call    GoTitle
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StOver:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+
+        IFHIT   K_ENTER,.go
+
+
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+.go:    push    ds
+        call    GoTitle
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
+
+StNone:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+ pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2                             ; ST_EXIT slot
+
+ ; RenderState(context): render the current state once, after simulation.
+; All registers preserved. DrawWorld re-creates the paused scene before overlay.
+RenderState:
+        ; Last stack input: context segment. Callee removes it and other inputs.
+        push    ds
+        push    bp
+        mov     bp,sp
+        mov     ds,[bp+6]
+        pop     bp
+
+        push    ax
+        push    cx
+        push    dx
+        push    bx
+        push    bp
+        push    si
+        push    di
+        mov     al,[state]
+        cmp     al,ST_TITLE
+        jne     short $+5
+        jmp     near .title
+        cmp     al,ST_LIFE
+        jne     short $+5
+        jmp     near .life
+        cmp     al,ST_DONE
+        jne     short $+5
+        jmp     near .done
+        cmp     al,ST_OVER
+        jne     short $+5
+        jmp     near .over
+        cmp     al,ST_EXIT
+        jne     short $+5
+        jmp     near .return
+        push    ds
+        call    DrawWorld
+        cmp     byte [state],ST_PAUSE
+        je     short $+5
+        jmp     near .present
+        push    ds
+        call    DrawPauseBox
+        jmp     .present
+.title: push    ds
+        call    DrawTitle
+        jmp     .present
+.life:  push    ds
+        call    DrawLifeLost
+        jmp     .present
+.done:  push    ds
+        call    DrawDone
+        jmp     .present
+.over:  push    ds
+        call    DrawGameOver
+.present:
+        push    ds
+        call    Present
+.return:
+        pop     di
+        pop     si
+        pop     bp
+        pop     bx
+        pop     dx
+        pop     cx
+        pop     ax
+        pop     ds
+        ret     2
